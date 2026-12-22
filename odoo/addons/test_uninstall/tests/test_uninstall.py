@@ -49,6 +49,18 @@ class TestUninstall(UninstallCase):
         cls.env['ir.model.data'].create({
             'module': '__uninstall__', 'name': 'state_cascade', 'model': 'res.country.state', 'res_id': cls.cascade_state_id,
         })
+        cls.user_embedded_id = cls.env['ir.embedded.actions'].create({
+            'name': "User", 'parent_action_id': cls.ids['window_used'], 'parent_res_model': 'res.country', 'python_method': 'action_archive',
+        }).id
+        cls.env['ir.model.data'].create({
+            'module': '__uninstall__', 'name': 'embedded', 'model': 'ir.embedded.actions', 'res_id': cls.user_embedded_id,
+        })
+        children = cls.env['test_uninstall.child'].create([{'name': "Unused parent"}, {'name': "Used parent"}])
+        cls.unused_parent_id, cls.used_parent_id = children.category_id.ids
+        cls.env['res.partner'].create({'name': "User", 'category_id': [Command.link(cls.used_parent_id)]})
+        cls.env['ir.model.data'].create({
+            'module': '__uninstall__', 'name': 'child', 'model': 'test_uninstall.child', 'res_id': children[0].id,
+        })
         cls.audit = cls.uninstall(MODULE)
 
     @classmethod
@@ -66,20 +78,18 @@ class TestUninstall(UninstallCase):
         self.assertUninstalled(self.audit, known_leftovers=[
             # expected: a record of the user needs it, see test_record_needed_by_user
             'test_uninstall.country_used',
-            # bugs, see the test_bug_* methods
-            'test_uninstall.country_newer',
-            'test_uninstall.country_cycle',
-            'test_uninstall.state_cycle',
-            'test_uninstall.category_many2one',
-            'test_uninstall.category_many2many',
-            '__uninstall__.state_cascade',
+            # the same, see test_rule_protects_user
+            'test_uninstall.window_used',
         ])
 
     def test_schema(self):
         self.assertNotIn('test_uninstall.model', self.env)
         self.assertFalse(self.env['ir.model'].search([('model', '=like', 'test_uninstall.%')]))
         self.assertFalse(self.env['ir.model.fields'].search([('name', '=like', 'test_uninstall_%')]))
-        for table in ('test_uninstall_model', 'test_uninstall_line', 'test_uninstall_model_res_users_rel', 'res_country_res_partner_category_rel'):
+        for table in (
+            'test_uninstall_model', 'test_uninstall_line', 'res_users_test_uninstall_model_rel',
+            'res_country_res_partner_category_rel', 'res_groups_test_uninstall_copy_rel',
+        ):
             self.assertFalse(table_exists(self.cr, table), f"table {table} was not dropped")
         for table in ('res_country', 'res_country_state', 'res_partner'):
             self.assertFalse([column for column in table_columns(self.cr, table) if column.startswith('test_uninstall')])
@@ -121,42 +131,48 @@ class TestUninstall(UninstallCase):
         """ Attachments refer to their record by model name and id. """
         self.assertFalse(self.env['ir.attachment'].browse(self.attachment_ids['removed model']).exists())
         self.assertFalse(self.env['ir.attachment'].browse(self.attachment_ids['removed record']).exists())
+        self.assertFalse(self.env['ir.model.data'].search([('module', '=', '__uninstall__'), ('name', '=', 'child')]))
 
-    # The tests below document bugs: their name says what should not happen. A
-    # change that fixes one makes its test fail: assert the deletion instead, and
-    # remove the leftover from test_leftovers.
+    def test_referencing_record_created_first(self):
+        """ The order of the deletions follows the references, not the creation. """
+        self.assertFalse(self.get_record('res.country', 'country_newer'))
+        self.assertFalse(self.audit.get_failures('res.country', self.ids['country_newer']))
 
-    def test_bug_referencing_record_created_first(self):
-        """ The records are deleted from the last to the first created, thus a
-        record cannot be deleted if an older one refers to it. """
-        self.assertDeletionBlockedBy(
-            self.audit, 'res.country', self.ids['country_newer'], 'res_country_state_country_id_fkey')
+    def test_cycle(self):
+        """ The field that closes the cycle is about to be dropped. """
+        self.assertFalse(self.get_record('res.country', 'country_cycle'))
+        self.assertFalse(self.get_record('res.country.state', 'state_cycle'))
 
-    def test_bug_cycle(self):
-        """ The field that closes the cycle is about to be dropped, but is still enforced. """
-        self.assertDeletionBlockedBy(
-            self.audit, 'res.country', self.ids['country_cycle'], 'res_country_state_country_id_fkey')
-        self.assertDeletionBlockedBy(
-            self.audit, 'res.country.state', self.ids['state_cycle'], 'res_country_test_uninstall_state_id_fkey')
-
-    def test_bug_restricted_by_removed_many2one(self):
-        """ Same as above, with a single reference from an archived record of the user. """
-        self.assertDeletionBlockedBy(
-            self.audit, 'res.partner.category', self.ids['category_many2one'], 'res_partner_test_uninstall_category_id_fkey')
+    def test_referenced_by_removed_many2one(self):
+        """ A field that is about to be dropped prevents nothing. """
+        self.assertFalse(self.get_record('res.partner.category', 'category_many2one'))
         self.assertTrue(self.env['res.partner'].browse(self.archived_partner_id).exists())
 
-    def test_bug_restricted_by_removed_many2many(self):
-        self.assertDeletionBlockedBy(
-            self.audit, 'res.partner.category', self.ids['category_many2many'],
-            'res_country_res_partner_category_r_res_partner_category_id_fkey')
+    def test_referenced_by_removed_many2many(self):
+        self.assertFalse(self.get_record('res.partner.category', 'category_many2many'))
         self.assertTrue(self.env['res.country'].browse(self.many2many_country_id).exists())
 
-    def test_bug_cascade_by_removed_many2one(self):
-        """ The ORM ignores the fields of the module being uninstalled: only the
-        database deletes the record, and its external id remains. """
+    def test_cascade_by_removed_many2one(self):
+        """ Removing a field does not delete the records of the user that have a value for it. """
         self.assertFalse(self.get_record('res.partner.category', 'category_cascade'))
-        self.assertFalse(self.env['res.country.state'].browse(self.cascade_state_id).exists())
-        self.assertTrue(self.env['ir.model.data'].search([('module', '=', '__uninstall__'), ('name', '=', 'state_cascade')]))
+        self.assertTrue(self.env['res.country.state'].browse(self.cascade_state_id).exists())
+        self.assertEqual(self.env.ref('__uninstall__.state_cascade').id, self.cascade_state_id)
+
+    def test_rule_ignored_for_module(self):
+        """ The rules of the other modules do not protect the data of the module. """
+        self.assertFalse(self.get_record('ir.embedded.actions', 'embedded_plain'))
+        self.assertFalse(self.get_record('ir.actions.act_window', 'window_plain'))
+
+    def test_rule_protects_user(self):
+        """ They protect the records of the user, and thus what cannot be deleted without them. """
+        self.assertTrue(self.env['ir.embedded.actions'].browse(self.user_embedded_id).exists())
+        self.assertTrue(self.get_record('ir.actions.act_window', 'window_used'))
+        self.assertIn('default embedded action', self.audit.get_failures('ir.actions.act_window', self.ids['window_used'])[-1].error)
+
+    def test_parent_of_dropped_record(self):
+        """ The parents of the records of a removed model go with them, unless they are used. """
+        self.assertFalse(self.env['res.partner.category'].browse(self.unused_parent_id).exists())
+        self.assertTrue(self.env['res.partner.category'].browse(self.used_parent_id).exists())
 
 
 @tagged('post_install', '-at_install')

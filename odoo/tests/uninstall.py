@@ -280,8 +280,12 @@ class UninstallCase(common.TransactionCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.addClassCleanup(cls._restore_registry, cls.registry)
+        cls.addClassCleanup(cls._release_lock)
+
+    @classmethod
+    def _release_lock(cls):
         # the lock on module operations belongs to the session, rolling back does not release it
-        cls.addClassCleanup(cls.cr.execute, "SELECT pg_advisory_unlock_all()")
+        cls.cr.execute("SELECT pg_advisory_unlock_all()")
 
     def setUp(self):
         # cleanups run in reverse order: restore the registry after the database

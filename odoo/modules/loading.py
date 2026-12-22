@@ -579,6 +579,13 @@ def load_modules(
             _logger.info('Reloading registry once more after uninstalling modules')
             return
 
+        # The code of the uninstalled modules is no longer loaded: delete what it
+        # prevented to delete.
+        uninstalled, parents = registry._uninstalled
+        if uninstalled:
+            env['ir.model.data']._module_data_uninstall_leftovers(uninstalled, parents)
+            registry._uninstalled = ([], {})
+
     # STEP 5.5: Verify extended fields on every model
     # This will fix the schema of all models in a situation such as:
     #   - module A is loaded and defines model M;

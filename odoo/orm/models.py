@@ -3795,7 +3795,10 @@ class BaseModel(metaclass=MetaModel):
                     or not self.pool.uninstalling_modules
                     or func.__module__.split('.')[2] not in self.pool.uninstalling_modules
                 ):
-                    post_delete = func(records)
+                    if self.pool.uninstaller:
+                        post_delete = self.pool.uninstaller.call_ondelete(func, records)
+                    else:
+                        post_delete = func(records)
                     if post_delete is not None:
                         assert callable(post_delete), f"ondelete {func} should return a Callable or None"
                         post_delete_hooks.append(post_delete)

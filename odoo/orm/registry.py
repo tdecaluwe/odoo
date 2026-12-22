@@ -44,6 +44,7 @@ if typing.TYPE_CHECKING:
     from odoo.models import BaseModel
     from odoo.sql_db import Connection, Cursor
     from odoo.modules import module_graph
+    from odoo.modules.uninstall import Uninstaller
 
 
 _logger = logging.getLogger('odoo.registry')
@@ -262,8 +263,10 @@ class Registry(Mapping[str, type["BaseModel"]]):
                     if registry.loaded:
                         break
                     models_to_check = registry._models_to_check
+                    uninstalled = registry._uninstalled
                     registry = object.__new__(cls)
                     registry.init(db_name, models_to_check=models_to_check)
+                    registry._uninstalled = uninstalled
                     registry.setup_signaling()
                     cls.registries[db_name] = registry  # pylint: disable=unsupported-assignment-operation
                     cr.transaction.reset()  # rebind the transaction to the new registry
@@ -320,6 +323,10 @@ class Registry(Mapping[str, type["BaseModel"]]):
         self._init_modules: set[str] = set()         # modules have been initialized
         self.updated_modules: list[str] = []         # installed/updated modules
         self.uninstalling_modules: set[str] = set()  # modules being uninstalled
+        self.uninstaller: Uninstaller | None = None  # what deletes the records of the modules being uninstalled
+        # names of the modules uninstalled since the first registry, and the
+        # records to delete with them, see Uninstaller.parents
+        self._uninstalled: tuple[list[str], dict[str, OrderedSet[int]]] = ([], {})
 
         self.db_name = db_name
         self._db: Connection = sql_db.db_connect(db_name, readonly=False)

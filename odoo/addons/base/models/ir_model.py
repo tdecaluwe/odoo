@@ -1,6 +1,5 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 import copy
-import itertools
 import logging
 import random
 import re
@@ -10,13 +9,13 @@ from inspect import cleandoc
 from ast import literal_eval
 from collections import defaultdict
 from collections.abc import Mapping
-from operator import itemgetter
 
 from psycopg2.extras import Json
 
 from odoo import api, fields, models, tools
 from odoo.exceptions import AccessError, MissingError, UserError, ValidationError
 from odoo.fields import Command, Domain
+from odoo.modules.uninstall import Uninstaller
 from odoo.tools import BinaryBytes, frozendict, reset_cached_properties, split_every, sql, unique, OrderedSet, SQL
 from odoo.tools.constants import IN_MAX
 from odoo.tools.safe_eval import expr_eval, safe_eval, datetime, dateutil, time
@@ -2597,7 +2596,6 @@ class IrModelData(models.Model):
         self = self.with_context(force_delete=True, prefetch_fields=False)  # noqa: PLW0642
 
         # determine records to unlink
-        records_items = []              # [(model, id)]
         model_ids = []
         field_ids = []
         selection_ids = []
@@ -2613,8 +2611,9 @@ class IrModelData(models.Model):
                 selection_ids.append(data.res_id)
             elif data.model == 'ir.model.constraint':
                 constraint_ids.append(data.res_id)
-            else:
-                records_items.append((data.model, data.res_id))
+            elif data.model not in self.env:
+                # we cannot guarantee that the ir.model.data points to an existing model
+                _logger.info("Orphan ir.model.data %s refers to unavailable model '%s'", data.complete_name, data.model)
 
         # avoid prefetching fields that are going to be deleted: during uninstall, it is
         # possible to perform a recompute (via flush) after the database columns have been
@@ -2637,6 +2636,9 @@ class IrModelData(models.Model):
                         add_field(self.env.registry[ir_field.model], ir_field.name, field_, shareable=True)
                         field_._shareable = False
                         field_.prefetch = False
+                        # the copy is flushed in the same order as the original
+                        if (order := model._fields_update_order__.get(field)) is not None:
+                            model._fields_update_order__[field_] = order
                         has_shared_field = True
         if has_shared_field:
             reset_cached_properties(self.env.registry)
@@ -2696,14 +2698,12 @@ class IrModelData(models.Model):
                     delete(records[:half_size])
                     delete(records[half_size:])
 
-        # remove non-model records first, grouped by batches of the same model
-        for model, items in itertools.groupby(unique(records_items), itemgetter(0)):
-            ids = [item[1] for item in items]
-            # we cannot guarantee that the ir.model.data points to an existing model
-            if model in self.env:
-                delete(self.env[model].browse(ids))
-            else:
-                _logger.info("Orphan ir.model.data records %s refer to unavailable model '%s'", ids, model)
+        # remove non-model records first; the rules of the modules being
+        # uninstalled later do not apply either
+        removing_modules = self.env['ir.module.module'].search([('state', '=', 'to remove')]).mapped('name')
+        self.pool.uninstaller = uninstaller = Uninstaller(self.env, modules_to_remove, removing_modules)
+        uninstaller.prepare()
+        uninstaller.delete_records()
 
         # Remove copied views. This must happen after removing all records from
         # the modules to remove, otherwise ondelete='restrict' may prevent the
@@ -2712,6 +2712,9 @@ class IrModelData(models.Model):
         # in database.
         modules = self.env['ir.module.module'].search([('name', 'in', modules_to_remove)])
         modules._remove_copied_views()
+
+        # remove the records that refer to the removed models by name
+        uninstaller.clean_references()
 
         # remove constraints
         delete(self.env['ir.model.constraint'].browse(unique(constraint_ids)))
@@ -2726,7 +2729,11 @@ class IrModelData(models.Model):
         relations._module_data_uninstall()
 
         # remove models
+        uninstaller.drop_relations()
         delete(self.env['ir.model'].browse(unique(model_ids)))
+
+        # keep the external ids of the records that remain, see delete_leftovers()
+        module_data -= uninstaller.get_remaining_data()
 
         # log undeletable ids
         _logger.info("ir.model.data could not be deleted (%s)", undeletable_ids)
@@ -2750,6 +2757,31 @@ class IrModelData(models.Model):
                 pass
         # remove remaining module data records
         module_data.exists().unlink()
+
+        names, parents = self.pool._uninstalled
+        names.extend(modules_to_remove)
+        for model, ids in uninstaller.parents.items():
+            parents.setdefault(model, OrderedSet()).update(ids)
+
+    @api.model
+    def _module_data_uninstall_leftovers(self, modules, parents):
+        """ Delete the records that :meth:`_module_data_uninstall` could not
+        delete because of the code or the columns of the modules. This is called
+        with a registry that no longer has them.
+
+        :param modules: the names of the uninstalled modules
+        :param parents: see :attr:`~odoo.modules.uninstall.Uninstaller.parents`
+        """
+        if not (self.env.su or self.env.user._is_system()):
+            raise AccessError(_('Administrator access is required to uninstall a module'))
+
+        self.env.flush_all()
+        self.pool.uninstaller = Uninstaller(self.with_context(force_delete=True).env, modules, parents=parents)
+        try:
+            self.pool.uninstaller.delete_leftovers()
+            self.env.flush_all()
+        finally:
+            self.pool.uninstaller = None
 
     @api.model
     def _process_end_unlink_record(self, record):

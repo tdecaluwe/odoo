@@ -48,6 +48,22 @@ class ResCountryExtension(models.Model):
     test_uninstall_selection = fields.Selection(selection_add=[('cascade', "Cascade")], ondelete={'cascade': 'cascade'})
 
 
+class Test_UninstallChild(models.Model):
+    """ Like the resource of a work center: the parent has no external id. """
+    _name = 'test_uninstall.child'
+    _description = 'Testing Uninstall Child'
+    _inherits = {'res.partner.category': 'category_id'}
+
+    category_id = fields.Many2one('res.partner.category', required=True, index=True, ondelete='restrict')
+
+
+class Test_UninstallCopy(models.Model):
+    """ The table of `groups_ids` is not in the external ids of this module, as base defines the field. """
+    _name = 'test_uninstall.copy'
+    _inherit = 'ir.embedded.actions'
+    _description = 'Testing Uninstall Copy'
+
+
 class ResCountryState(models.Model):
     _inherit = 'res.country.state'
 

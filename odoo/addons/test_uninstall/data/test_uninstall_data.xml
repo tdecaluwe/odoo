@@ -69,4 +69,20 @@
     <record id="category_cascade" model="res.partner.category">
         <field name="name">Uninstall cascade</field>
     </record>
+
+    <!-- data that the rules of base protect: a default embedded action cannot be deleted -->
+    <record id="window_plain" model="ir.actions.act_window">
+        <field name="name">Uninstall plain</field>
+        <field name="res_model">res.country</field>
+    </record>
+    <record id="embedded_plain" model="ir.embedded.actions">
+        <field name="name">Uninstall plain</field>
+        <field name="parent_action_id" ref="window_plain"/>
+        <field name="parent_res_model">res.country</field>
+        <field name="python_method">action_archive</field>
+    </record>
+    <record id="window_used" model="ir.actions.act_window">
+        <field name="name">Uninstall used</field>
+        <field name="res_model">res.country</field>
+    </record>
 </odoo>
