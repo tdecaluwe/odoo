@@ -16,6 +16,7 @@ from odoo.modules.module import initialize_sys_path
 from odoo.modules.registry import Registry
 from odoo.netsvc import init_logger
 from odoo.tests import standalone_tests, loader
+from odoo.tests.uninstall import UninstallAudit
 from odoo.tools import config, profiler, topological_sort, unique
 
 _logger = logging.getLogger('odoo.tests.test_module_operations')
@@ -38,17 +39,22 @@ def install(db_name, module_id, module_name):
     _logger.info('%s installed', module_name)
 
 
-def uninstall(db_name, module_id, module_name):
+def uninstall(db_name, module_id, module_name, check=False):
     with Registry(db_name).cursor() as cr:
         env = api.Environment(cr, api.SUPERUSER_ID, {})
         module = env['ir.module.module'].browse(module_id)
-        module.button_immediate_uninstall()
+        if check:
+            audit = UninstallAudit(env, (module + module.downstream_dependencies()).mapped('name'))
+        with audit if check else contextlib.nullcontext():
+            module.button_immediate_uninstall()
+        if check and (leftovers := audit.check(env)):
+            _logger.error("Uninstalling %s left:\n%s", module_name, '\n'.join(f"  - {leftover}" for leftover in leftovers))
     _logger.info('%s uninstalled', module_name)
 
 
-def cycle(db_name, module_id, module_name):
+def cycle(db_name, module_id, module_name, check=False):
     install(db_name, module_id, module_name)
-    uninstall(db_name, module_id, module_name)
+    uninstall(db_name, module_id, module_name, check)
     install(db_name, module_id, module_name)
 
 
@@ -79,6 +85,9 @@ def parse_args():
         help="Skip modules (only install) up to the specified one in topological order")
     parser.add_argument("--addons-path", "-p", type=addons_path,
         help="Comma-separated list of paths to directories containing extra Odoo modules")
+
+    parser.add_argument("--check", action='store_true',
+        help="Log an error with everything that the uninstallation of a module left behind, and why")
 
     cmds = parser.add_subparsers(title="subcommands", metavar='')
     cycle = cmds.add_parser(
@@ -158,7 +167,7 @@ def test_cycle(args):
         if resume or module_name in skip:
             install(args.database, module_id, module_name)
         else:
-            cycle(args.database, module_id, module_name)
+            cycle(args.database, module_id, module_name, args.check)
 
 
 def test_uninstall(args):
@@ -170,7 +179,7 @@ def test_uninstall(args):
             module_id, module_state = module.id, module.state
 
         if module_state == 'installed':
-            uninstall(args.database, module_id, module_name)
+            uninstall(args.database, module_id, module_name, args.check)
             if args.reinstall and module_name not in INSTALL_BLACKLIST:
                 install(args.database, module_id, module_name)
         elif module_state:
