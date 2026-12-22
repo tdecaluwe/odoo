@@ -1,7 +1,6 @@
-# -*- coding: utf-8 -*-
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
-from odoo import models, fields
+from odoo import fields, models
 
 
 class Test_UninstallModel(models.Model):
@@ -20,6 +19,45 @@ class Test_UninstallModel(models.Model):
         'unique (name)',
         "Each name must be unique.",
     )
+
+
+class Test_UninstallLine(models.Model):
+    """ Data of the module that refers to other data of the module. """
+    _name = 'test_uninstall.line'
+    _description = 'Testing Uninstall Line'
+
+    model_id = fields.Many2one('test_uninstall.model', required=True, index=True, ondelete='restrict')
+
+
+class ResCountry(models.Model):
+    _inherit = 'res.country'
+
+    test_uninstall_state_id = fields.Many2one('res.country.state', index='btree_not_null', ondelete='restrict')
+    test_uninstall_category_ids = fields.Many2many('res.partner.category', ondelete='restrict')
+    zip_applicability = fields.Selection(
+        selection_add=[('test_uninstall_default', "Set default"), ('test_uninstall_cascade', "Cascade")],
+        ondelete={'test_uninstall_default': 'set default', 'test_uninstall_cascade': 'cascade'},
+    )
+    test_uninstall_selection = fields.Selection([('keep', "Keep")])
+
+
+class ResCountryExtension(models.Model):
+    _inherit = 'res.country'
+
+    # as if another module extended the field, and was uninstalled together with this one
+    test_uninstall_selection = fields.Selection(selection_add=[('cascade', "Cascade")], ondelete={'cascade': 'cascade'})
+
+
+class ResCountryState(models.Model):
+    _inherit = 'res.country.state'
+
+    test_uninstall_category_id = fields.Many2one('res.partner.category', index='btree_not_null', ondelete='cascade')
+
+
+class ResPartner(models.Model):
+    _inherit = 'res.partner'
+
+    test_uninstall_category_id = fields.Many2one('res.partner.category', index='btree_not_null', ondelete='restrict')
 
 
 class ResUsers(models.Model):

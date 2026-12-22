@@ -5,7 +5,7 @@
     'category': 'Hidden/Tests',
     'description': """A module to test the uninstall feature.""",
     'depends': ['base'],
-    'data': ['ir.access.csv'],
+    'data': ['ir.access.csv', 'data/test_uninstall_data.xml'],
     'author': 'Odoo S.A.',
     'license': 'LGPL-3',
 }

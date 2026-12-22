@@ -60,9 +60,6 @@ class TestTestHoles(LintCase):
             self.visit_python_file(init, checker)
 
             for f in p.rglob('test_*.py'):
-                # special case of a test file which can't be tested normally
-                if f.match("odoo/addons/test_base/tests/test_orm/test_uninstall.py"):
-                    continue
                 checker.names[os.fspath(f.relative_to(p))] -= 1
 
             for test_path, count in checker.names.items():
